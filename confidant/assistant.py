@@ -23,7 +23,9 @@ from .forms import calendar_form_spans
 from .guard import (
     NEBIUS, PLACEHOLDER_RE, TAVILY, Guard, GuardDecision, PreparedContext, drop_echoed_labels, placeholder,
 )
-from .llm import ChatResult, ModelSelectionError, discover_models, estimate_cost, strip_reasoning
+from .llm import (
+    ChatResult, ModelSelectionError, TokenFactory, discover_models, estimate_cost, refuse_retired, strip_reasoning,
+)
 from .memory import (
     KINDS, SENSITIVITIES, Memory, MemoryNotFound, MemoryStore, SecretRefused, VersionConflict, utc_timestamp,
 )
@@ -1012,12 +1014,18 @@ class Assistant:
         """The ``{"reason": id, "fast": id}`` models in use, discovered on first call.
 
         Raises RuntimeError without a live client, and ModelSelectionError or
-        ServiceError when discovery fails.
+        ServiceError when discovery fails. Models given to the assistant are checked like
+        discovered ones when it talks to Token Factory: one retired on 21 December 2026
+        raises RetiredModelError (a ModelSelectionError), so the turn switches to replay.
+        Other clients (the offline leak test) may use those ids as labels.
         """
         if self.models is None:
             if self.llm is None:
                 raise RuntimeError("No live model client is configured (NEBIUS_API_KEY is not set).")
             self.models = discover_models(self.llm)
+        elif isinstance(self.llm, TokenFactory):
+            for role, model_id in self.models.items():
+                refuse_retired(model_id, f"the {role} model")
         return self.models
 
     def handle(self, message: str, *, session_id: str, intent: str | None = None, agent: bool = False) -> Turn:

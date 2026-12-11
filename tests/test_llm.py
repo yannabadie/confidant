@@ -77,12 +77,12 @@ def test_chat_sends_an_openai_compatible_request_and_reads_usage() -> None:
         seen.append(request)
         return httpx.Response(200, json=completion("ready"))
 
-    result = client(handler).chat("nvidia/Nemotron-3-Ultra-550b-a55b", MESSAGES, max_tokens=64,
+    result = client(handler).chat("nvidia/Nemotron-3.5-Super-VL", MESSAGES, max_tokens=64,
                                   temperature=0.0, purpose="probe")
     request = seen[0]
     assert str(request.url) == f"{DEFAULT_BASE_URL}/chat/completions" and request.method == "POST"
     assert request.headers["Authorization"] == f"Bearer {KEY}"
-    assert json.loads(request.content) == {"model": "nvidia/Nemotron-3-Ultra-550b-a55b", "messages": MESSAGES,
+    assert json.loads(request.content) == {"model": "nvidia/Nemotron-3.5-Super-VL", "messages": MESSAGES,
                                            "max_tokens": 64, "temperature": 0.0}
     assert (result.text, result.prompt_tokens, result.completion_tokens) == ("ready", 12, 340)
     assert result.model == "nvidia/Nemotron-3-Ultra-550b-a55b" and result.latency_ms >= 0
@@ -207,7 +207,7 @@ def test_the_retired_models_and_their_replacements_are_those_nebius_lists() -> N
 
 
 def test_the_probe_script_marks_the_same_nemotron_models_as_retired() -> None:
-    # scripts/probe_token_factory.py uses the standard library only, so it keeps its own copy of the Nemotron rows.
+    # scripts/probe_token_factory.py uses the standard library only: it loads confidant/deprecations.py on its own.
     path = Path(__file__).resolve().parents[1] / "scripts" / "probe_token_factory.py"
     spec = importlib.util.spec_from_file_location("probe_token_factory", path)
     assert spec is not None and spec.loader is not None
@@ -348,8 +348,8 @@ def test_thinking_off_asks_the_chat_template_to_skip_reasoning() -> None:
         return httpx.Response(200, json=completion('{"intent": "answer"}'))
 
     tf = client(handler)
-    tf.chat("nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B", MESSAGES, purpose="route", thinking=False)
-    tf.chat("nvidia/Nemotron-3-Ultra-550b-a55b", MESSAGES, purpose="answer")
+    tf.chat("nvidia/Nemotron-3_5-Lightning", MESSAGES, purpose="route", thinking=False)
+    tf.chat("nvidia/Nemotron-3.5-Super-VL", MESSAGES, purpose="answer")
     assert seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
     assert "chat_template_kwargs" not in seen[1]
 

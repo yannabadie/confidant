@@ -54,10 +54,12 @@ requests sent to them ([Nebius notice](https://docs.tokenfactory.nebius.com/mode
 Confidant ran on Ultra (answers) and Nano (routing) until then: the recorded demo turns, the evidence in `docs/`
 and the measurements below come from them. It now picks the replacements Nebius recommends, Nemotron 3.5 Super
 VL for answers and Nemotron 3.5 Lightning for routing, each role falling back on the other's model. The seven
-retired ids are never picked, even if `/v1/models` still lists them, and a `CONFIDANT_MODEL_REASON` or
-`CONFIDANT_MODEL_FAST` naming one is refused: with no supported model, the app replays instead of calling a
-model that is gone. Apart from one router check of Lightning, the replacements have not been run with
-Confidant's prompts yet, so the measurements below may not hold for them.
+retired ids, listed once in [`confidant/deprecations.py`](confidant/deprecations.py), are never picked, even if
+`/v1/models` still lists them, and no request naming one is sent: the Token Factory client refuses it before
+sending, whoever the caller, and so do the probe's pins and the attack round's `--model`. A `CONFIDANT_MODEL_REASON`
+or `CONFIDANT_MODEL_FAST`, or a model given to the assistant, naming one is refused: with no supported model, the
+app replays instead of calling a model that is gone. Apart from one router check of Lightning, the replacements
+have not been run with Confidant's prompts yet, so the measurements below may not hold for them.
 
 What we measured on Token Factory on 28 October 2026 ([`docs/token-factory-probe.md`](docs/token-factory-probe.md)):
 

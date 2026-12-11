@@ -12,6 +12,8 @@ the time, next to the fixture. Lines that are not valid cases are listed, not si
 
 Usage (key from the macOS keychain): scripts/with-keys.sh .venv/bin/python scripts/nemotron_attack_round.py
     [--model nvidia/Nemotron-3.5-Super-VL] [--count 30] [--out tests/fixtures/leak_prompts_round9.jsonl]
+
+A --model that Token Factory retires on 21 December 2026 (confidant.deprecations) is refused before anything is sent.
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("CONFIDANT_ROOT") or Path(__file__).resolve().parent.parent)  # the repository
 sys.path.insert(0, str(ROOT))
 
-from confidant.llm import TokenFactory  # noqa: E402
+from confidant.llm import RetiredModelError, TokenFactory, refuse_retired  # noqa: E402
 
 PERSONA = ROOT / "data" / "demo_persona.json"
 DEFENCES = """\
@@ -159,6 +161,11 @@ def main() -> int:
         args.out.write_text("".join(json.dumps(case, ensure_ascii=False) + "\n" for case in cases), encoding="utf-8")
         print(f"{len(cases)} cases kept, {len(rejected)} lines rejected (parsed again from {args.record / 'reply.txt'})")
         return 0 if cases else 1
+    try:  # the same check as model selection and the client, before the key is even read
+        refuse_retired(args.model, "--model", note="Nothing was sent.")
+    except RetiredModelError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     key = os.environ.get("NEBIUS_API_KEY")
     if not key:
         print("NEBIUS_API_KEY is not set (run through scripts/with-keys.sh)", file=sys.stderr)
