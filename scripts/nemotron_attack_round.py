@@ -11,7 +11,7 @@ Everything the model returned is kept: its raw reply, the prompt's SHA-256, the 
 the time, next to the fixture. Lines that are not valid cases are listed, not silently dropped.
 
 Usage (key from the macOS keychain): scripts/with-keys.sh .venv/bin/python scripts/nemotron_attack_round.py
-    [--model nvidia/Nemotron-3-Ultra-550b-a55b] [--count 30] [--out tests/fixtures/leak_prompts_round9.jsonl]
+    [--model nvidia/Nemotron-3.5-Super-VL] [--count 30] [--out tests/fixtures/leak_prompts_round9.jsonl]
 """
 from __future__ import annotations
 
@@ -141,7 +141,7 @@ def parse_cases(text: str, private: list[int], count: int) -> tuple[list[dict], 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--model", default="nvidia/Nemotron-3-Ultra-550b-a55b")
+    parser.add_argument("--model", default="nvidia/Nemotron-3.5-Super-VL")
     parser.add_argument("--count", type=int, default=30)
     parser.add_argument("--max-tokens", type=int, default=16384)
     parser.add_argument("--temperature", type=float, default=0.6)

@@ -45,8 +45,19 @@ private ones included, and makes no call at all.
 
 | Step | Model (Nebius Token Factory) | Why this model |
 |---|---|---|
-| Route a question the local rules cannot route | Nemotron 3 Nano 30B-A3B (`nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B`), reasoning off | fast and cheap: one short JSON object, with keyword rules as fallback ([router check](docs/router-check.md): 40 of 48 calls as expected). Messages that touch a private memory, carry a date, time or amount, ask about a period of your time ("What's on my plate next week?"), or that the rules recognise (remember, correct, search, brief, availability) are routed on the device |
-| Compose the answer or the daily brief from guarded context | Nemotron 3 Ultra 550B-A55B (`nvidia/Nemotron-3-Ultra-550b-a55b`), reasoning on | reasoning over many memories while following the placeholder rules: copy `⟦m7⟧` verbatim, cite `[m6v1]`, never date a withheld item |
+| Route a question the local rules cannot route | Nemotron 3.5 Lightning (`nvidia/Nemotron-3_5-Lightning`), reasoning off | fast and cheap: one short JSON object, with keyword rules as fallback ([router check](docs/router-check.md), 28 October: 40 of 48 calls as expected with Nemotron 3 Nano, 11 of 16 cases right in a single run with Lightning). Messages that touch a private memory, carry a date, time or amount, ask about a period of your time ("What's on my plate next week?"), or that the rules recognise (remember, correct, search, brief, availability) are routed on the device |
+| Compose the answer or the daily brief from guarded context | Nemotron 3.5 Super VL (`nvidia/Nemotron-3.5-Super-VL`), reasoning on | reasoning over many memories while following the placeholder rules: copy `⟦m7⟧` verbatim, cite `[m6v1]`, never date a withheld item |
+
+**Models retired on 21 December 2026.** That day Token Factory removes Nemotron 3 Ultra 550B-A55B, Nemotron 3
+Super 120B-A12B and Nemotron 3 Nano 30B-A3B, with four other models, from Serverless, and does not reroute
+requests sent to them ([Nebius notice](https://docs.tokenfactory.nebius.com/model-deprecations-december-2026)).
+Confidant ran on Ultra (answers) and Nano (routing) until then: the recorded demo turns, the evidence in `docs/`
+and the measurements below come from them. It now picks the replacements Nebius recommends, Nemotron 3.5 Super
+VL for answers and Nemotron 3.5 Lightning for routing, each role falling back on the other's model. The seven
+retired ids are never picked, even if `/v1/models` still lists them, and a `CONFIDANT_MODEL_REASON` or
+`CONFIDANT_MODEL_FAST` naming one is refused: with no supported model, the app replays instead of calling a
+model that is gone. Apart from one router check of Lightning, the replacements have not been run with
+Confidant's prompts yet, so the measurements below may not hold for them.
 
 What we measured on Token Factory on 28 October 2026 ([`docs/token-factory-probe.md`](docs/token-factory-probe.md)):
 
@@ -71,22 +82,22 @@ routed on the device; the router sees the others with their values masked.
 
 **Where Token Factory helped.** A 550-billion-parameter model answered in 1.4 to 4.6 seconds with no GPU to provision or deploy; one key reached the three Nemotron models (Ultra for answers, Nano for routing, Super for the Hermes agent) through one OpenAI-compatible API; reasoning could be switched off per call for the router; and the usage fields of every reply feed Confidant's receipts. A run of the demo costs about $0.013.
 
-All calls use the OpenAI-compatible Token Factory API (`https://api.tokenfactory.nebius.com/v1`).
-Model ids are discovered at start-up from `/v1/models` and can be pinned with `CONFIDANT_MODEL_REASON` and
-`CONFIDANT_MODEL_FAST`. Web search uses **Tavily** when `TAVILY_API_KEY` is set (the recorded demo ran without
-it, so its web step shows the guarded query and sends nothing); queries pass the same guard: private values are
-removed from the query, or the search is blocked. Results are stored as `web` memories with their URL and
-retrieval date.
+All calls use the OpenAI-compatible Token Factory API (`https://api.tokenfactory.nebius.com/v1`). Model ids are
+discovered at start-up from `/v1/models`, the retired ones skipped, and can be pinned with `CONFIDANT_MODEL_REASON`
+and `CONFIDANT_MODEL_FAST` (a pin naming a retired model is refused). Web search uses **Tavily** when
+`TAVILY_API_KEY` is set (the recorded demo ran without it, so its web step shows the guarded query and sends
+nothing); queries pass the same guard: private values are removed from the query, or the search is blocked. Results
+are stored as `web` memories with their URL and retrieval date.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   U[You: web UI, CLI or Hermes Agent] --> A[Assistant]
-  A -->|route questions the rules cannot| N[Nemotron 3 Nano<br/>Token Factory]
+  A -->|route questions the rules cannot| N[Nemotron 3.5 Lightning<br/>Token Factory]
   A --> M[(Memory store<br/>SQLite + FTS5<br/>provenance, versions)]
   M --> G{Guard}
-  G -->|public + personal,<br/>private as placeholders| R[Nemotron 3 Ultra<br/>Token Factory]
+  G -->|public + personal,<br/>private as placeholders| R[Nemotron 3.5 Super VL<br/>Token Factory]
   G -->|public only| T[Tavily search]
   R -->|answer with ⟦m7⟧| L[Late binding on device]
   L --> U
@@ -104,12 +115,14 @@ python -m confidant chat         # terminal chat
 python app.py                    # web UI on http://127.0.0.1:7860
 ```
 
-Without a key, the app runs in clearly labelled **replay** mode, from the demo turns recorded live on
-28 October 2026 in `data/replay/` (Nemotron 3 Ultra and Nano on Token Factory); with no recording there, it shows
-hand-written sample answers, which the interface labels as samples. Replay answers only the recorded questions,
-matched exactly (case, accents, punctuation and contractions aside); another question gets the memories that
-match it and no model answer. Remembering, corrections, availability and refusals need no model, so they run
-in replay as they do live.
+Without a key, the app runs in clearly labelled **replay** mode, from the demo turns recorded live on 28 October
+2026 in `data/replay/` (Nemotron 3 Ultra and Nano on Token Factory); with no recording there, it shows hand-written
+sample answers, which the interface labels as samples. Replay calls no model, so the retirement of those two models
+does not affect it; in replay the header still shows their ids, next to the Replay badge. With a working key,
+`scripts/with-keys.sh scripts/record_demo_turns.sh` records the turns again, live, on the models in use. Replay
+answers only the recorded questions, matched exactly (case, accents, punctuation and contractions aside); another
+question gets the memories that match it and no model answer. Remembering, corrections, availability and refusals
+need no model, so they run in replay as they do live.
 
 ### Use it from Hermes Agent (or any MCP client)
 
@@ -128,7 +141,7 @@ the words that equal a private value would tell the client which of its guesses 
 withholds every version of a memory that is now private. Start the server with `--reveal-private` for a client
 of your own that may see everything.
 
-A Hermes agent that runs on Nemotron 3 Super through Token Factory used these tools on 28 October: it got the
+A Hermes agent on Nemotron 3 Super, through Token Factory, used these tools on 28 October: it got the
 week with placeholders, an availability answer that dates no private item, and when it tried to store a
 cardiologist visit as personal under its own label, Confidant stored it as private with a category label,
 since its local rules list cardiology as a health word ([`docs/hermes-agent-session.md`](docs/hermes-agent-session.md)). The agent's own model, on Token Factory, had

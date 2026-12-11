@@ -10,6 +10,11 @@ a reply that reaches ``max_tokens`` before its reasoning trace closes may arrive
 the unfinished trace as its answer text, untagged, so a caller must not use the text
 of a ``truncated`` result; and ``thinking=False`` switches reasoning off through the
 chat template (``chat_template_kwargs.enable_thinking``), which Nemotron 3 honours.
+
+Token Factory retires Nemotron 3 Ultra, Super and Nano 30B-A3B from Serverless on
+21 December 2026 (DEPRECATED_MODELS). Model selection now prefers the replacements
+Nebius recommends, Nemotron 3.5 Super VL and Nemotron 3.5 Lightning; the two
+behaviours above have not been measured on them yet.
 """
 from __future__ import annotations
 
@@ -27,16 +32,41 @@ DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 SERVICE = "Nebius Token Factory"
 KEY_ENV = "NEBIUS_API_KEY"
 
+# Serverless models that Token Factory retires on 21 December 2026, each with the replacement Nebius
+# recommends. Requests sent to a retired id are not rerouted, and /v1/models may still list one, so
+# they are never picked from the catalog and an override naming one is refused.
+DEPRECATIONS_URL = "https://docs.tokenfactory.nebius.com/model-deprecations-december-2026"
+DEPRECATED_MODELS = {
+    "google/gemma-3-27b-it": "zai-org/GLM-5.3-Flash",
+    "MiniMaxAI/MiniMax-M3": "nvidia/Nemotron-3.5-Super-VL",
+    "NousResearch/Hermes-4-405B": "zai-org/GLM-5.3-Flash",
+    "nvidia/nemotron-3-super-120b-a12b": "nvidia/Nemotron-3.5-Super-VL",
+    "nvidia/Nemotron-3-Ultra-550b-a55b": "nvidia/Nemotron-3.5-Super-VL",
+    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B": "nvidia/Nemotron-3_5-Lightning",
+    "zai-org/GLM-5.2": "zai-org/GLM-5.4",
+}
+
 # Model choice per role: the first preference with a usable match wins (matched
-# case-insensitively on the part of the id after the last "/").
-REASON_PREFERENCE = ("nemotron-3-ultra", "nemotron-3-super", "llama-3_1-nemotron-ultra")
-FAST_PREFERENCE = ("nemotron-3-nano-30b", "nemotron-3_5-lightning", "nemotron-3-super")  # ids as listed
-SKIPPED_MARKERS = ("omni", "vl", "kvoff")
+# case-insensitively on the part of the id after the last "/"). Nebius's replacement
+# for Nemotron 3 Ultra and Super answers, its replacement for Nemotron 3 Nano routes,
+# and each role falls back on the other's model. Token Factory writes the version
+# both ways (Nemotron-3.5-Super-VL, Nemotron-3_5-Lightning), so both spellings are listed.
+REASON_PREFERENCE = (
+    "nemotron-3.5-super-vl", "nemotron-3_5-super-vl", "nemotron-3.5-super", "nemotron-3_5-super",
+    "nemotron-3_5-lightning", "nemotron-3.5-lightning",
+)
+FAST_PREFERENCE = (
+    "nemotron-3_5-lightning", "nemotron-3.5-lightning",
+    "nemotron-3.5-super-vl", "nemotron-3_5-super-vl", "nemotron-3.5-super", "nemotron-3_5-super",
+)
+# Never picked: variants (omni, kvoff) and models that do not chat (embedding, reranking, reward, guard).
+SKIPPED_MARKERS = ("omni", "kvoff", "embed", "rerank", "reward", "guard")
 SERVERLESS_SUFFIX = "-serverless"
 ROLE_ENV = {"reason": "CONFIDANT_MODEL_REASON", "fast": "CONFIDANT_MODEL_FAST"}
 
 # Approximate Token Factory list prices in USD per million input / output tokens
 # (October 2026), matched on the model name. Receipts show them as estimates only.
+# Nemotron 3.5 Super VL is priced by the "super" row: its own price was not checked.
 PRICES_PER_MILLION = (
     ("llama-3_1-nemotron-ultra", 0.60, 1.80),
     ("ultra", 1.00, 3.00),
@@ -112,6 +142,25 @@ def _name(model_id: str) -> str:
     return model_id.rsplit("/", 1)[-1].lower()
 
 
+def _base_name(model_id: str) -> str:
+    """Lower-cased model name without a trailing ``-serverless`` suffix."""
+    return _name(model_id).removesuffix(SERVERLESS_SUFFIX)
+
+
+# Retired model names, with and without the "NVIDIA-" prefix (the October 2026 catalog listed
+# Nemotron 3 Nano 30B-A3B both ways), mapped to the replacement Nebius recommends.
+_RETIRED_NAMES = {
+    name: replacement
+    for model_id, replacement in DEPRECATED_MODELS.items()
+    for name in (_base_name(model_id), _base_name(model_id).removeprefix("nvidia-"))
+}
+
+
+def _retired_replacement(model_id: str) -> str | None:
+    """The recommended replacement when ``model_id`` is retired on 21 December 2026, else None."""
+    return _RETIRED_NAMES.get(_base_name(model_id))
+
+
 def _first_match(ids: Sequence[str], preferences: Sequence[str]) -> str | None:
     """The best id for the first preference that matches any of ``ids``.
 
@@ -137,27 +186,45 @@ def pick_models(ids: Iterable[str]) -> dict[str, str]:
     """Choose ``{"reason": id, "fast": id}`` from a model catalog.
 
     reason: first available of REASON_PREFERENCE; fast: first available of
-    FAST_PREFERENCE. Ids containing "omni", "vl" or "kvoff" are skipped. The
-    environment variables CONFIDANT_MODEL_REASON and CONFIDANT_MODEL_FAST win
-    over the catalog. Raises ModelSelectionError listing the available ids when
-    a role has no match.
+    FAST_PREFERENCE. Ids retired on 21 December 2026 (DEPRECATED_MODELS, whatever their
+    letter case, with or without "-serverless") and ids carrying SKIPPED_MARKERS are never picked.
+    The environment variables CONFIDANT_MODEL_REASON and CONFIDANT_MODEL_FAST win over
+    the catalog, unless they name a retired model. Raises ModelSelectionError listing
+    the available ids when a role has no match, or naming the variable and the
+    recommended replacement when an override is retired.
     """
     catalog = sorted(set(ids))
-    usable = [model_id for model_id in catalog if not any(m in _name(model_id) for m in SKIPPED_MARKERS)]
+    retired = [model_id for model_id in catalog if _retired_replacement(model_id)]
+    usable = [
+        model_id for model_id in catalog
+        if model_id not in retired and not any(m in _name(model_id) for m in SKIPPED_MARKERS)
+    ]
     chosen: dict[str, str] = {}
     for role, preferences in (("reason", REASON_PREFERENCE), ("fast", FAST_PREFERENCE)):
-        model_id = env(ROLE_ENV[role]) or _first_match(usable, preferences)
+        override = env(ROLE_ENV[role])
+        replacement = _retired_replacement(override) if override else None
+        if replacement:
+            raise ModelSelectionError(
+                f"{ROLE_ENV[role]} names {override}, which Token Factory retires from Serverless on "
+                f"21 December 2026 ({DEPRECATIONS_URL}). Set it to {replacement}, "
+                "or unset it to pick from the catalog."
+            )
+        model_id = override or _first_match(usable, preferences)
         if model_id is None:
+            skipped = f" Retired on 21 December 2026, so skipped: {', '.join(retired)}." if retired else ""
             raise ModelSelectionError(
                 f"No Nemotron model fits the {role} role (wanted one of: {', '.join(preferences)}). "
-                f"Available: {', '.join(catalog) or 'none'}. Set {ROLE_ENV[role]} to choose one."
+                f"Available: {', '.join(catalog) or 'none'}.{skipped} Set {ROLE_ENV[role]} to choose one."
             )
         chosen[role] = model_id
     return chosen
 
 
 def discover_models(catalog: ModelCatalog) -> dict[str, str]:
-    """:func:`pick_models` over ``catalog``, without listing when both overrides are set."""
+    """:func:`pick_models` over ``catalog``, without listing when both overrides are set.
+
+    A model retired on 21 December 2026 is never returned, even if /v1/models still lists it.
+    """
     if all(env(name) for name in ROLE_ENV.values()):
         return pick_models([])
     return pick_models(catalog.list_models())

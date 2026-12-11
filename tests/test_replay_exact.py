@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 
-from confidant import Assistant, Budget, Guard, MemoryStore, ReceiptLog
+from confidant import Assistant, Budget, Guard, MemoryStore, ReceiptLog, TokenFactory
+from confidant.llm import DEPRECATED_MODELS
 from confidant.replay import RecordedTurn, ReplayBook
 
 from conftest import PERSONA
@@ -65,3 +67,45 @@ def test_a_recording_without_hashes_replays_as_before() -> None:
     assistant = Assistant(store, Guard(), ReceiptLog(), Budget(1_000_000, 100), None, replay=ReplayBook([old]))
     turn = assistant.handle("What's on my plate next week?", session_id="s")
     assert turn.answer.startswith("Next week") and "differs from the one recorded" not in turn.notice
+
+
+def live_assistant(catalog: list[str], requests: list[str]) -> Assistant:
+    """A live assistant on the demo memory whose Token Factory lists ``catalog``; ``requests`` notes each request.
+    Only the model list is answered: a chat request would be a call to a model the assistant must not use."""
+    def token_factory(request: httpx.Request) -> httpx.Response:
+        requests.append(f"{request.method} {request.url.path}")
+        if request.method == "GET" and request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"object": "list", "data": [{"id": model} for model in catalog]})
+        raise AssertionError(f"unexpected request: {request.method} {request.url.path}")
+
+    store = MemoryStore()
+    store.load_seed(PERSONA)
+    llm = TokenFactory("test-key", http=httpx.Client(transport=httpx.MockTransport(token_factory)), retry_delay=0)
+    return Assistant(store, Guard(), ReceiptLog(), Budget(1_000_000, 100), llm, replay=ReplayBook.load(REPLAY))
+
+
+def test_a_catalog_listing_only_retired_models_switches_to_replay_without_a_chat_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # /v1/models may still list the models retired on 21 December 2026: none of them may be called.
+    monkeypatch.delenv("CONFIDANT_MODEL_REASON", raising=False)
+    monkeypatch.delenv("CONFIDANT_MODEL_FAST", raising=False)
+    requests: list[str] = []
+    turn = live_assistant(list(DEPRECATED_MODELS), requests).handle("What's on my plate next week?", session_id="s")
+    assert turn.mode == "replay" and "switched to replay" in turn.notice
+    assert "Retired on 21 December 2026, so skipped" in turn.notice
+    assert requests == ["GET /v1/models"]
+    nebius = [call for call in turn.outbound if call.provider != "tavily"]
+    assert nebius and all(call.status == "answered" for call in nebius)  # answered by the recording
+
+
+def test_an_override_naming_a_retired_model_switches_to_replay_without_any_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONFIDANT_MODEL_REASON", "nvidia/Nemotron-3-Ultra-550b-a55b")
+    monkeypatch.setenv("CONFIDANT_MODEL_FAST", "nvidia/Nemotron-3_5-Lightning")
+    requests: list[str] = []
+    assistant = live_assistant(["nvidia/Nemotron-3.5-Super-VL", "nvidia/Nemotron-3_5-Lightning"], requests)
+    turn = assistant.handle("What's on my plate next week?", session_id="s")
+    assert turn.mode == "replay" and "CONFIDANT_MODEL_REASON names nvidia/Nemotron-3-Ultra-550b-a55b" in turn.notice
+    assert requests == []

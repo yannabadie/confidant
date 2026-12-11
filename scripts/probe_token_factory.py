@@ -39,21 +39,50 @@ def call(path: str, body: dict | None = None) -> dict:
         sys.exit(f"HTTP {exc.code} on {path}: {detail}")
 
 
+# Nemotron models that Token Factory retires from Serverless on 21 December 2026, by lower-cased name without
+# "-serverless", with the replacement Nebius recommends: the Nemotron rows of confidant.llm.DEPRECATED_MODELS,
+# repeated because this script uses the standard library only (a test keeps the two in step).
+# https://docs.tokenfactory.nebius.com/model-deprecations-december-2026
+RETIRED = {
+    "nemotron-3-super-120b-a12b": "nvidia/Nemotron-3.5-Super-VL",
+    "nemotron-3-ultra-550b-a55b": "nvidia/Nemotron-3.5-Super-VL",
+    "nvidia-nemotron-3-nano-30b-a3b": "nvidia/Nemotron-3_5-Lightning",
+    "nemotron-3-nano-30b-a3b": "nvidia/Nemotron-3_5-Lightning",
+}
+# What Confidant picks first for each role (confidant.llm): Nemotron 3.5 Super VL answers, Lightning routes.
+REASON = ("nemotron-3.5-super-vl", "nemotron-3_5-super-vl", "nemotron-3.5-super", "nemotron-3_5-super")
+FAST = ("nemotron-3_5-lightning", "nemotron-3.5-lightning")
+
+
+def _name(model_id: str) -> str:
+    """Lower-cased model name: the part of the id after the last "/"."""
+    return model_id.rsplit("/", 1)[-1].lower()
+
+
+def _replacement(model_id: str) -> str | None:
+    """The recommended replacement when ``model_id`` is retired on 21 December 2026, else None."""
+    return RETIRED.get(_name(model_id).removesuffix("-serverless"))
+
+
+def _first(ids: list[str], keywords: tuple[str, ...]) -> str | None:
+    """The first id, in sorted order, whose name holds the first keyword that matches any of ``ids``."""
+    return next((i for keyword in keywords for i in ids if keyword in _name(i)), None)
+
+
 def main() -> None:
-    """List Nemotron models and ping the reasoning, fast and Lightning candidates."""
+    """List the Nemotron models, mark the retired ones, and ping the supported reasoning and fast candidates."""
     ids = sorted(m.get("id", "") for m in call("/models").get("data", []))
     nemotron = [i for i in ids if "nemotron" in i.lower()]
+    supported = [i for i in nemotron if not _replacement(i) and "omni" not in _name(i) and "kvoff" not in _name(i)]
     print(f"{len(ids)} models visible, {len(nemotron)} Nemotron:")
     for model_id in nemotron:
-        print("  ", model_id)
-    reason = os.environ.get("CONFIDANT_MODEL_REASON") or next(
-        (i for i in nemotron if "ultra" in i.lower()), None)
-    fast = os.environ.get("CONFIDANT_MODEL_FAST") or next(
-        (i for i in nemotron if "nano" in i.lower() or "super" in i.lower()), None)
-    lightning = next((i for i in nemotron if "lightning" in i.lower()), None)
-    for role, model_id in (("reason", reason), ("fast", fast), ("fast-alt", lightning)):
+        replacement = _replacement(model_id)
+        print("  ", model_id + (f"  (retired on 21 December 2026; replacement: {replacement})" if replacement else ""))
+    reason = os.environ.get("CONFIDANT_MODEL_REASON") or _first(supported, REASON)
+    fast = os.environ.get("CONFIDANT_MODEL_FAST") or _first(supported, FAST)
+    for role, model_id in (("reason", reason), ("fast", fast)):
         if not model_id:
-            print(f"{role}: no matching Nemotron model")
+            print(f"{role}: no supported Nemotron 3.5 model listed")
             continue
         started = time.monotonic()
         reply = call("/chat/completions", {

@@ -15,7 +15,7 @@ from confidant import Assistant, Budget, Guard, MemoryStore, ReceiptLog, ReplayB
 from confidant.llm import ChatResult
 
 PERSONA = Path(__file__).resolve().parent.parent / "data" / "demo_persona.json"
-MODELS = {"reason": "nvidia/Nemotron-3-Ultra-550b-a55b", "fast": "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B"}
+MODELS = {"reason": "nvidia/Nemotron-3.5-Super-VL", "fast": "nvidia/Nemotron-3_5-Lightning"}
 Messages = Sequence[Mapping[str, str]]
 Reply = str | Exception | ChatResult | Callable[[Messages], str]
 
