@@ -10,6 +10,12 @@ a reply that reaches ``max_tokens`` before its reasoning trace closes may arrive
 the unfinished trace as its answer text, untagged, so a caller must not use the text
 of a ``truncated`` result; and ``thinking=False`` switches reasoning off through the
 chat template (``chat_template_kwargs.enable_thinking``), which Nemotron 3 honours.
+
+Token Factory retires Nemotron 3 Ultra, Super and Nano 30B-A3B from Serverless on
+21 December 2026 (DEPRECATED_MODELS, from confidant.deprecations). Model selection now
+prefers the replacements Nebius recommends, Nemotron 3.5 Super VL and Nemotron 3.5
+Lightning; the two behaviours above have not been measured on them yet. No request
+naming a retired model leaves TokenFactory, whoever the caller: it raises RetiredModelError.
 """
 from __future__ import annotations
 
@@ -20,23 +26,40 @@ from typing import Any, Protocol
 
 import httpx
 
+from . import deprecations
 from .config import env
+from .deprecations import SERVERLESS_SUFFIX, retired_refusal, retired_replacement
 from .net import ServiceError, request_json
 
 DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 SERVICE = "Nebius Token Factory"
 KEY_ENV = "NEBIUS_API_KEY"
 
+# The serverless models Token Factory retires on 21 December 2026 and the notice: the one list, from
+# confidant.deprecations (the same objects), never picked from the catalog and never sent.
+DEPRECATIONS_URL = deprecations.DEPRECATIONS_URL
+DEPRECATED_MODELS = deprecations.DEPRECATED_MODELS
+
 # Model choice per role: the first preference with a usable match wins (matched
-# case-insensitively on the part of the id after the last "/").
-REASON_PREFERENCE = ("nemotron-3-ultra", "nemotron-3-super", "llama-3_1-nemotron-ultra")
-FAST_PREFERENCE = ("nemotron-3-nano-30b", "nemotron-3_5-lightning", "nemotron-3-super")  # ids as listed
-SKIPPED_MARKERS = ("omni", "vl", "kvoff")
-SERVERLESS_SUFFIX = "-serverless"
+# case-insensitively on the part of the id after the last "/"). Nebius's replacement
+# for Nemotron 3 Ultra and Super answers, its replacement for Nemotron 3 Nano routes,
+# and each role falls back on the other's model. Token Factory writes the version
+# both ways (Nemotron-3.5-Super-VL, Nemotron-3_5-Lightning), so both spellings are listed.
+REASON_PREFERENCE = (
+    "nemotron-3.5-super-vl", "nemotron-3_5-super-vl", "nemotron-3.5-super", "nemotron-3_5-super",
+    "nemotron-3_5-lightning", "nemotron-3.5-lightning",
+)
+FAST_PREFERENCE = (
+    "nemotron-3_5-lightning", "nemotron-3.5-lightning",
+    "nemotron-3.5-super-vl", "nemotron-3_5-super-vl", "nemotron-3.5-super", "nemotron-3_5-super",
+)
+# Never picked: variants (omni, kvoff) and models that do not chat (embedding, reranking, reward, guard).
+SKIPPED_MARKERS = ("omni", "kvoff", "embed", "rerank", "reward", "guard")
 ROLE_ENV = {"reason": "CONFIDANT_MODEL_REASON", "fast": "CONFIDANT_MODEL_FAST"}
 
 # Approximate Token Factory list prices in USD per million input / output tokens
 # (October 2026), matched on the model name. Receipts show them as estimates only.
+# Nemotron 3.5 Super VL is priced by the "super" row: its own price was not checked.
 PRICES_PER_MILLION = (
     ("llama-3_1-nemotron-ultra", 0.60, 1.80),
     ("ultra", 1.00, 3.00),
@@ -50,6 +73,20 @@ _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 class ModelSelectionError(ValueError):
     """No model in the catalog fits a role; the message lists what is available."""
+
+
+class RetiredModelError(ModelSelectionError):
+    """A model that Token Factory retires on 21 December 2026 was named: refused, and nothing naming it is sent."""
+
+
+def refuse_retired(model_id: str, where: str, *, note: str = "") -> None:
+    """Raise RetiredModelError when ``where`` names a model retired on 21 December 2026 (DEPRECATED_MODELS).
+
+    The message names the model, the replacement Nebius recommends and the notice; ``note`` ends it.
+    """
+    refusal = retired_refusal(model_id, where)
+    if refusal:
+        raise RetiredModelError(f"{refusal} {note}".rstrip())
 
 
 class ModelCatalog(Protocol):
@@ -137,27 +174,42 @@ def pick_models(ids: Iterable[str]) -> dict[str, str]:
     """Choose ``{"reason": id, "fast": id}`` from a model catalog.
 
     reason: first available of REASON_PREFERENCE; fast: first available of
-    FAST_PREFERENCE. Ids containing "omni", "vl" or "kvoff" are skipped. The
-    environment variables CONFIDANT_MODEL_REASON and CONFIDANT_MODEL_FAST win
-    over the catalog. Raises ModelSelectionError listing the available ids when
-    a role has no match.
+    FAST_PREFERENCE. Ids retired on 21 December 2026 (DEPRECATED_MODELS, whatever their
+    letter case, with or without "-serverless") and ids carrying SKIPPED_MARKERS are never picked.
+    The environment variables CONFIDANT_MODEL_REASON and CONFIDANT_MODEL_FAST win over
+    the catalog, unless they name a retired model. Raises ModelSelectionError listing
+    the available ids when a role has no match, or RetiredModelError naming the variable
+    and the recommended replacement when an override is retired.
     """
     catalog = sorted(set(ids))
-    usable = [model_id for model_id in catalog if not any(m in _name(model_id) for m in SKIPPED_MARKERS)]
+    retired = [model_id for model_id in catalog if retired_replacement(model_id)]
+    usable = [
+        model_id for model_id in catalog
+        if model_id not in retired and not any(m in _name(model_id) for m in SKIPPED_MARKERS)
+    ]
     chosen: dict[str, str] = {}
     for role, preferences in (("reason", REASON_PREFERENCE), ("fast", FAST_PREFERENCE)):
-        model_id = env(ROLE_ENV[role]) or _first_match(usable, preferences)
+        override = env(ROLE_ENV[role])
+        refusal = override and retired_refusal(override, ROLE_ENV[role],
+                                               alternative="unset it to pick from the catalog")
+        if refusal:
+            raise RetiredModelError(refusal)
+        model_id = override or _first_match(usable, preferences)
         if model_id is None:
+            skipped = f" Retired on 21 December 2026, so skipped: {', '.join(retired)}." if retired else ""
             raise ModelSelectionError(
                 f"No Nemotron model fits the {role} role (wanted one of: {', '.join(preferences)}). "
-                f"Available: {', '.join(catalog) or 'none'}. Set {ROLE_ENV[role]} to choose one."
+                f"Available: {', '.join(catalog) or 'none'}.{skipped} Set {ROLE_ENV[role]} to choose one."
             )
         chosen[role] = model_id
     return chosen
 
 
 def discover_models(catalog: ModelCatalog) -> dict[str, str]:
-    """:func:`pick_models` over ``catalog``, without listing when both overrides are set."""
+    """:func:`pick_models` over ``catalog``, without listing when both overrides are set.
+
+    A model retired on 21 December 2026 is never returned, even if /v1/models still lists it.
+    """
     if all(env(name) for name in ROLE_ENV.values()):
         return pick_models([])
     return pick_models(catalog.list_models())
@@ -213,7 +265,8 @@ class TokenFactory:
         """Run one chat completion (POST /chat/completions) and return the final answer.
 
         ``purpose`` labels error messages; ``thinking=False`` asks the chat template to
-        skip reasoning. Raises ServiceError on failure.
+        skip reasoning. Raises ServiceError on failure, and RetiredModelError, with nothing
+        sent, when ``model`` is retired on 21 December 2026.
         """
         payload: dict[str, object] = {
             "model": model,
@@ -260,7 +313,14 @@ class TokenFactory:
         self, method: str, path: str, purpose: str, payload: Mapping[str, object] | None,
         unanswered: list[str] | None = None,
     ) -> tuple[Any, int]:
-        """Send one request to the API with this client's settings."""
+        """Send one request to the API with this client's settings.
+
+        Every request goes through here, so a payload naming a model retired on 21 December 2026 is refused
+        here whatever the caller (RetiredModelError), before anything is sent.
+        """
+        model = payload.get("model") if payload is not None else None
+        if isinstance(model, str):
+            refuse_retired(model, f"The {purpose} request to {SERVICE}", note="It was not sent.")
         return request_json(
             self._http, method, self.base_url + path, service=f"{SERVICE} ({purpose})",
             api_key=self._api_key, key_env=KEY_ENV, timeout=self.timeout,

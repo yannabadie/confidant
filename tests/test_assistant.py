@@ -72,7 +72,7 @@ def test_receipts_record_each_call_with_ids_and_payload_hash(make_rig: Callable[
     assert [(r.purpose, r.mode, r.provider) for r in turn.receipts] == [("answer", "live", "nebius_token_factory")]
     answer = turn.receipts[0]
     assert (answer.sent_memory_ids, answer.withheld_memory_ids) == ([6, 9], [7, 11])
-    assert answer.model == "nvidia/Nemotron-3-Ultra-550b-a55b" and answer.prompt_tokens == 120
+    assert answer.model == MODELS["reason"] and answer.prompt_tokens == 120
     assert answer.payload_sha256 == payload_sha256(rig.llm.calls[0]["messages"])
     assert answer.cost_usd_estimate > 0 and rig.receipts.today("s1") == turn.receipts
     routed = rig.ask(BIRTHDAY)  # a turn with two calls has two receipts, in order
